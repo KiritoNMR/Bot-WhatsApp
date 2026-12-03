@@ -1,4 +1,4 @@
-const { default: makeWASocket, DisconnectReason, useMultiFileAuthState, fetchLatestWaWebVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, useMultiFileAuthState } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +11,37 @@ const SESSION_B64 = (process.env.SESSION_B64 || '').trim();    // respaldo de se
 
 const AUTH_DIR = 'auth';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Lee la revisión activa directamente desde WhatsApp Web.
+// La versión incluida en Baileys puede quedarse desactualizada y provocar 405.
+async function obtenerVersionWhatsAppWeb() {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Upgrade-Insecure-Requests': '1'
+  };
+  const res = await fetchConTimeout('https://web.whatsapp.com/sw.js', { method: 'GET', headers }, 20000);
+  if (!res.ok) throw new Error(`WhatsApp Web respondió HTTP ${res.status}`);
+  const js = await res.text();
+  const patrones = [
+    /\\?"client_revision\\?"\s*:\s*(\d+)/i,
+    /client_revision\s*[:=]\s*(\d+)/i,
+    /c\s*l\s*i\s*e\s*n\s*t\s*_\s*r\s*e\s*v\s*i\s*s\s*i\s*o\s*n\s*[:=]\s*(\d+)/i
+  ];
+  let revision = null;
+  for (const patron of patrones) {
+    const match = js.match(patron);
+    if (match) { revision = Number(match[1]); break; }
+  }
+  if (!Number.isSafeInteger(revision) || revision <= 0) {
+    throw new Error('No se encontró client_revision en sw.js; no se usará una versión antigua.');
+  }
+  return [2, 3000, revision];
+}
 
 // Extrae el texto de respuesta aunque la IA devuelva JSON crudo
 function extraerTextoIA(t) {
@@ -217,26 +248,21 @@ async function startBot() {
   console.log('🚀 Iniciando bot...');
   restoreSession();
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  console.log('📦 Sesión lista, conectando a WhatsApp...');
+  console.log('📦 Sesión lista. Consultando versión actual de WhatsApp Web...');
 
-  // Obtener la revisión ACTUAL de WhatsApp Web. La versión empaquetada
-  // de Baileys puede quedarse obsoleta y provocar el error 405.
   let waVersion;
   try {
-    const resultadoVersion = await fetchLatestWaWebVersion();
-    waVersion = resultadoVersion.version;
-    console.log(
-      `🌐 Versión de WhatsApp Web: ${waVersion.join('.')} (actualizada: ${resultadoVersion.isLatest})`
-    );
-    if (!resultadoVersion.isLatest) {
-      console.log('⚠️ No se pudo confirmar la versión en vivo; Baileys devolvió su versión de respaldo.');
-    }
+    waVersion = await obtenerVersionWhatsAppWeb();
+    console.log(`🌐 Versión activa de WhatsApp Web: ${waVersion.join('.')}`);
   } catch (e) {
-    console.log('⚠️ No se pudo consultar la versión de WhatsApp Web:', e.message);
+    console.log('⛔ No se pudo verificar la versión actual:', e.message);
+    console.log('🔁 Se volverá a intentar en 30 segundos; no se usará la versión obsoleta.');
+    setTimeout(startBot, 30000);
+    return;
   }
 
   const sock = makeWASocket({
-    ...(waVersion ? { version: waVersion } : {}),
+    version: waVersion,
     auth: state,
     printQRInTerminal: false,
     markOnlineOnConnect: false,

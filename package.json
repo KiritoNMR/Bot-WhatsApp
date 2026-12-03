@@ -1,1 +1,12 @@
-{"dependencies":{"@hapi/boom":"latest","@whiskeysockets/baileys":"6.7.24","express":"latest"},"main":"bot.js","name":"bot-whatsapp","scripts":{"start":"node bot.js"},"version":"1.0.0"}
+{
+  "name": "bot-whatsapp",
+  "version": "1.0.0",
+  "main": "bot.js",
+  "scripts": { "start": "node bot.js" },
+  "engines": { "node": ">=20 <25" },
+  "dependencies": {
+    "@hapi/boom": "latest",
+    "@whiskeysockets/baileys": "6.7.24",
+    "express": "latest"
+  }
+}
