@@ -7,41 +7,15 @@ const express = require('express');
 // ---- Configuración por variables de entorno (Render → Environment) ----
 const PHONE_NUMBER = (process.env.PHONE_NUMBER || '').trim(); // ej: 5351234567
 const SESSION_B64 = (process.env.SESSION_B64 || '').trim();    // respaldo de sesión (opcional)
+// Versión temporal confirmada en reportes del 2-dic-2026. Se puede cambiar en Render.
+const WA_WEB_VERSION = (process.env.WA_WEB_VERSION || '2,3000,1056670190').split(',').map((n) => Number(n.trim()));
+if (WA_WEB_VERSION.length !== 3 || WA_WEB_VERSION.some((n) => !Number.isInteger(n) || n <= 0)) {
+  throw new Error('WA_WEB_VERSION debe tener el formato 2,3000,1056670190');
+}
 // -----------------------------------------------------------------------
 
 const AUTH_DIR = 'auth';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Lee la revisión activa directamente desde WhatsApp Web.
-// La versión incluida en Baileys puede quedarse desactualizada y provocar 405.
-async function obtenerVersionWhatsAppWeb() {
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
-    'Sec-Fetch-Dest': 'document',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'none',
-    'Upgrade-Insecure-Requests': '1'
-  };
-  const res = await fetchConTimeout('https://web.whatsapp.com/sw.js', { method: 'GET', headers }, 20000);
-  if (!res.ok) throw new Error(`WhatsApp Web respondió HTTP ${res.status}`);
-  const js = await res.text();
-  const patrones = [
-    /\\?"client_revision\\?"\s*:\s*(\d+)/i,
-    /client_revision\s*[:=]\s*(\d+)/i,
-    /c\s*l\s*i\s*e\s*n\s*t\s*_\s*r\s*e\s*v\s*i\s*s\s*i\s*o\s*n\s*[:=]\s*(\d+)/i
-  ];
-  let revision = null;
-  for (const patron of patrones) {
-    const match = js.match(patron);
-    if (match) { revision = Number(match[1]); break; }
-  }
-  if (!Number.isSafeInteger(revision) || revision <= 0) {
-    throw new Error('No se encontró client_revision en sw.js; no se usará una versión antigua.');
-  }
-  return [2, 3000, revision];
-}
 
 // Extrae el texto de respuesta aunque la IA devuelva JSON crudo
 function extraerTextoIA(t) {
@@ -243,26 +217,21 @@ app.listen(PORT, () => console.log(`🌐 Servidor keep-alive en puerto ${PORT}`)
 // ----------------------------------------------------------------------------
 
 let pairingAsked = false;
+let sessionRestored = false;
+let reconnectTimer = null;
 
 async function startBot() {
   console.log('🚀 Iniciando bot...');
-  restoreSession();
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  console.log('📦 Sesión lista. Consultando versión actual de WhatsApp Web...');
-
-  let waVersion;
-  try {
-    waVersion = await obtenerVersionWhatsAppWeb();
-    console.log(`🌐 Versión activa de WhatsApp Web: ${waVersion.join('.')}`);
-  } catch (e) {
-    console.log('⛔ No se pudo verificar la versión actual:', e.message);
-    console.log('🔁 Se volverá a intentar en 30 segundos; no se usará la versión obsoleta.');
-    setTimeout(startBot, 30000);
-    return;
+  if (!sessionRestored) {
+    restoreSession();
+    sessionRestored = true;
   }
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  console.log('📦 Sesión lista. Usando versión configurada de WhatsApp Web...');
+  console.log(`🌐 Versión anunciada: ${WA_WEB_VERSION.join('.')}`);
 
   const sock = makeWASocket({
-    version: waVersion,
+    version: WA_WEB_VERSION,
     auth: state,
     printQRInTerminal: false,
     markOnlineOnConnect: false,
@@ -330,8 +299,13 @@ async function startBot() {
         console.log('Sesión cerrada. Vuelve a vincular con un código nuevo.');
         process.exit(0);
       }
-      console.log('🔄 Reintentando en 5 segundos...');
-      setTimeout(startBot, 5000);
+      if (!reconnectTimer) {
+        console.log('🔄 Reintentando en 15 segundos...');
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          startBot().catch((e) => console.log('⚠️ Error al reiniciar el bot:', e.message));
+        }, 15000);
+      }
     }
   });
 

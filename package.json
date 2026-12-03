@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "main": "bot.js",
   "scripts": { "start": "node bot.js" },
-  "engines": { "node": ">=20 <25" },
+  "engines": { "node": ">=22 <23" },
   "dependencies": {
-    "@hapi/boom": "latest",
+    "@hapi/boom": "10.0.1",
     "@whiskeysockets/baileys": "6.7.24",
-    "express": "latest"
+    "express": "4.21.2"
   }
 }
